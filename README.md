@@ -1,7 +1,8 @@
 # SKYPOST ARCHIPELAGO
 
-<!-- TODO (after the GitHub repo exists): replace this line with the official
-     make.fun live badges for bounty / rank / reward. -->
+[![make.fun bounty](https://make.fun/badge/best-flight-game-20261219-1200.svg)](https://make.fun/bounty/best-flight-game-20261219-1200) [![rank](https://make.fun/badge/best-flight-game-20261219-1200/adrin2363-cpu/skypost-archipelago-flight-game/rank.svg)](https://make.fun/bounty/best-flight-game-20261219-1200) [![reward](https://make.fun/badge/best-flight-game-20261219-1200/adrin2363-cpu/skypost-archipelago-flight-game/reward.svg)](https://make.fun/bounty/best-flight-game-20261219-1200)
+
+
 
 A parcel-plane flight game. You fly the little red mail plane over a seeded
 island archipelago: thread every glowing delivery ring, mind the crosswind,
