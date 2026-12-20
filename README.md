@@ -1,6 +1,6 @@
 # SKYPOST ARCHIPELAGO
 
-TODO: Official make.fun live badges go here.
+[![make.fun bounty](https://make.fun/badge/best-flight-game-20261219-1200.svg)](https://make.fun/bounty/best-flight-game-20261219-1200) [![rank](https://make.fun/badge/best-flight-game-20261219-1200/adrin2363-cpu/skypost-archipelago-flight-game/rank.svg)](https://make.fun/bounty/best-flight-game-20261219-1200) [![reward](https://make.fun/badge/best-flight-game-20261219-1200/adrin2363-cpu/skypost-archipelago-flight-game/reward.svg)](https://make.fun/bounty/best-flight-game-20261219-1200)
 
 Fly the North Cove postal route in a canvas-drawn, self contained archipelago flight game. Choose a calm sunrise, golden hour crosswind, or rainy dusk squall. Thread five glowing delivery rings, manage the aircraft's speed and fuel, and bring the parcel plane down on the island runway for a graded report.
 
