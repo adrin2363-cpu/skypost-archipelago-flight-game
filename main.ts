@@ -130,7 +130,7 @@ for (const name of ['game', 'screenshots']) {
 writeFileSync(join(out, 'README.md'), readFileSync(join(root, 'README.md')));
 
 const sourceShots = existsSync(join(root, 'screenshots'))
-  ? readdirSync(join(root, 'screenshots')).filter(name => /\.jpe?g$/i.test(name))
+  ? readdirSync(join(root, 'screenshots')).filter(name => /\.jpe?g$/i.test(name)).sort()
   : [];
 let dossierStatus = 'Screenshots were not available; dossier generation is deferred until four JPEG renders are present.';
 if (sourceShots.length > 0) {
@@ -157,7 +157,7 @@ if (sourceShots.length > 0) {
 
 const report = [
   '# SKYPOST ARCHIPELAGO — build report', '',
-  `Generated ${new Date().toISOString()} by main.ts.`, '',
+  'Built by main.ts; no build timestamp is recorded.', '',
   `- ${ROUTES.length} seeded routes; ${deliveries} delivery simulations passed.`,
   `- ${assertions} deterministic flight assertions passed.`,
   '- Ring capture and miss progression, wind drift, fuel burn, pause, landing grades, and breakdowns checked.',
@@ -165,6 +165,6 @@ const report = [
   `- ${dossierStatus}`
 ].join('\n') + '\n';
 writeFileSync(join(out, 'report.md'), report);
-console.log(`SKYPOST build complete: ${out}`);
+console.log('SKYPOST build complete.');
 console.log(`PASS: ${assertions} deterministic assertions; ${deliveries} seeded deliveries across all routes.`);
 console.log(dossierStatus);
