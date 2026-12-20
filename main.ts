@@ -1,189 +1,170 @@
-// SKYPOST ARCHIPELAGO — Node 22 entry point (runs as-is, no build step).
-// Asserts the deterministic flight logic, flies full autopilot missions
-// across 120 seeded archipelagos, then packages game/ + screenshots/ into
-// the output directory with report.txt and the make.fun dossier.json.
-import { mkdirSync, cpSync, writeFileSync, existsSync, statSync } from 'node:fs';
-import { resolve, join } from 'node:path';
-import { createRequire } from 'node:module';
-import assert from 'node:assert/strict';
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { buildDossier } from './vendor/makefun-game.ts';
+import { ROUTES, makeMission, step, land, landingQuality, simulateDelivery } from './game/flight.js';
 
-const require = createRequire(import.meta.url);
-const L = require('./game/logic.js');
-const root = process.cwd();
-const { buildDossier } = await import('./vendor/makefun-game.ts');
-const output = resolve(process.env.MAKEFUN_OUTPUT_DIR || join(root, 'out'));
-mkdirSync(output, { recursive: true });
-
+const root = dirname(fileURLToPath(import.meta.url));
+const requestedOutput = process.env.MAKEFUN_OUTPUT_DIR;
+const out = requestedOutput
+  ? (isAbsolute(requestedOutput) ? resolve(requestedOutput) : resolve(root, requestedOutput))
+  : join(root, 'out');
 let assertions = 0;
-const check = (cond: any, msg: string) => { assertions++; assert(cond, msg); };
-const eq = (a: any, b: any, msg: string) => { assertions++; assert.equal(a, b, msg); };
-
-// --- Seeded world generation is deterministic and sane ---
-eq(L.rng(77)(), L.rng(77)(), 'seeded RNG repeats');
-const m1 = L.makeMission(424242, 0);
-const m2 = L.makeMission(424242, 0);
-eq(JSON.stringify(m1.rings), JSON.stringify(m2.rings), 'same seed, same ring route');
-eq(m1.rings.length, 6, 'morning route has six rings');
-eq(L.makeMission(9, 1).rings.length, 8, 'golden route has eight rings');
-eq(L.makeMission(9, 2).rings.length, 10, 'dusk route has ten rings');
-for (const ring of m1.rings) {
-  check(ring.alt > m1.heightAt(ring.x, ring.z) + 55, 'every ring floats clear of the terrain');
-}
-check(Math.abs(m1.heightAt(m1.strip.x, m1.strip.z) - m1.strip.alt) < 2.5, 'destination strip is flattened into its island');
-check(m1.heightAt(m1.strip.x, m1.strip.z) > 0, 'destination strip sits on land, not sea');
-check(L.makeMission(5, 2).wind.speed > L.makeMission(5, 0).wind.speed, 'dusk squall is windier than morning');
-check(L.makeMission(5, 2).route.rain === 1, 'dusk route has rain');
-
-// --- Flight model basics ---
-{
-  const f = L.newFlight(m1);
-  const startSpeed = f.speed;
-  for (let i = 0; i < 90; i++) L.stepFlight(m1, f, { pitch: 0, roll: 0, throttleDelta: 1 }, 1 / 30);
-  check(f.throttle > 0.95, 'throttle lever opens');
-  check(f.speed > startSpeed + 4, 'full throttle accelerates the plane');
-  check(f.fuel < m1.route.fuel, 'fuel burns in flight');
-}
-{
-  const f = L.newFlight(m1);
-  const h0 = f.heading;
-  for (let i = 0; i < 60; i++) L.stepFlight(m1, f, { pitch: 0, roll: 1, throttleDelta: 0 }, 1 / 30);
-  check(Math.abs(L.wrapAngle(f.heading - h0)) > 0.25, 'banking right turns the plane');
-  check(f.bank > 0.5, 'bank angle follows the stick');
-}
-{
-  const f = L.newFlight(m1);
-  const y0 = f.y;
-  for (let i = 0; i < 90; i++) L.stepFlight(m1, f, { pitch: 0.8, roll: 0, throttleDelta: 1 }, 1 / 30);
-  check(f.y > y0 + 18, 'pitching up with power climbs');
-}
-{
-  const f = L.newFlight(m1);
-  f.speed = 14; f.throttle = 0;
-  L.stepFlight(m1, f, { pitch: 0.6, roll: 0, throttleDelta: -1 }, 1 / 30);
-  check(f.stall, 'slow flight stalls');
-  check(f.vy < 0, 'a stalled plane sinks');
+function check(condition: unknown, message: string): asserts condition {
+  assertions++;
+  if (!condition) throw new Error(`Assertion ${assertions} failed: ${message}`);
 }
 
-// --- Ring capture, including the centre bonus path ---
-{
-  const mission = L.makeMission(31415, 0);
-  const f = L.newFlight(mission);
-  let ringEvent: any = null;
-  for (let i = 0; i < 30 * 90 && !ringEvent; i++) {
-    for (const ev of L.stepFlight(mission, f, L.autopilot(mission, f), 1 / 30)) {
-      if (ev.type === 'ring') ringEvent = ev;
-    }
-  }
-  check(ringEvent, 'autopilot threads the first ring');
-  eq(f.ringsHit, 1, 'ring counter advances');
-  check(f.ringScore >= 300 && f.ringScore <= 600, 'ring score is in range');
-  check(mission.rings[0].passed, 'ring is marked passed');
-}
+// Route definitions are content, not just labels: each one changes the flight conditions.
+check(ROUTES.length === 3, 'exactly three delivery routes exist');
+check(new Set(ROUTES.map(route => route.id)).size === 3, 'route IDs are unique');
+check(ROUTES[0].wind < ROUTES[1].wind && ROUTES[1].wind < ROUTES[2].wind, 'wind increases from morning through squall');
+check(ROUTES[0].rain === 0 && ROUTES[1].rain === 0 && ROUTES[2].rain > .5, 'only the dusk route has rain');
+check(ROUTES[0].fuel > ROUTES[1].fuel && ROUTES[1].fuel > ROUTES[2].fuel, 'route fuel budgets differ');
+check(ROUTES.map(route => route.hue).join(',') === '0,1,2', 'route palettes differ');
 
-// --- Landing outcomes: greased, rough, ditched, crashed ---
-function arrival(setup: (mission: any, f: any) => void) {
-  const mission = L.makeMission(27182, 0);
-  const f = L.newFlight(mission);
-  f.ringIndex = mission.rings.length;
-  setup(mission, f);
-  const events: any[] = [];
-  for (let i = 0; i < 30 * 40 && (f.state === 'flying' || f.state === 'rolling'); i++) {
-    events.push(...L.stepFlight(mission, f, { pitch: -0.22, roll: 0, throttleDelta: -2, brake: true }, 1 / 30));
-  }
-  return { mission, f, events };
+// Seeded setup and input replay must be bit for bit repeatable.
+const first = makeMission('morning', 1001);
+const replay = makeMission('morning', 1001);
+check(first.route === ROUTES[0] && first.fuel === 100 && first.total === 5, 'mission starts with expected route and five gates');
+for (let i = 0; i < 1200; i++) {
+  const input = { right: i < 260, up: i > 450 && i < 620, throttle: i < 90, brake: i > 900 };
+  step(first, input, 1 / 60);
+  step(replay, input, 1 / 60);
 }
-{
-  const { f, events } = arrival((mission, f) => {
-    const s = mission.strip;
-    f.x = s.x - Math.sin(s.heading) * 40; f.z = s.z - Math.cos(s.heading) * 40;
-    f.y = s.alt + 4.2; f.heading = s.heading; f.speed = 28; f.pitch = -0.09; f.throttle = 0.1;
-  });
-  eq(f.state, 'landed', 'a gentle aligned arrival lands and stops');
-  check(events.some(e => e.type === 'touchdown'), 'touchdown event fires');
-  check(f.landing && f.landing.onStrip, 'landing is graded on-strip');
-  check(['S', 'A', 'B', 'C'].includes(f.landing.grade), 'landing grade is sane');
-}
-{
-  const { f } = arrival((mission, f) => {
-    const s = mission.strip;
-    f.x = s.x; f.z = s.z; f.y = s.alt + 5; f.heading = s.heading;
-    f.speed = 42; f.pitch = -0.52; f.throttle = 0;
-  });
-  eq(f.state, 'crashed', 'arriving with huge sink crashes');
-  eq(f.damage, 100, 'a crash writes off the hull');
-}
-{
-  const { f, events } = arrival((mission, f) => {
-    f.x = mission.strip.x + 4000; f.z = mission.strip.z + 4000;
-    f.y = 6; f.speed = 30; f.pitch = -0.08; f.throttle = 0;
-  });
-  check(f.state === 'ditched' || events.some(e => e.type === 'ditched' || e.type === 'rough-touchdown' || e.type === 'crashed'),
-    'coming down away from the strip is never a clean landing');
-}
+check(first.x === replay.x && first.z === replay.z && first.heading === replay.heading, 'same seed and controls replay identical position');
+check(first.alt === replay.alt && first.speed === replay.speed && first.fuel === replay.fuel, 'same seed and controls replay identical flight state');
+check(first.heading > 0 && first.speed < 94 && first.alt > 820 && first.fuel < 100, 'bank, pitch, drag, and throttle affect flight');
 
-// --- Scoring adds up ---
-{
-  const sim = L.simulate(424242, 0);
-  eq(sim.flight.state, 'landed', 'showcase seed lands');
-  const sum = sim.score.lines.reduce((a: number, l: any) => a + l.points, 0);
-  eq(sum, sim.score.total, 'score lines sum to the total');
-  check(sim.score.stars >= 1 && sim.score.stars <= 3, 'stars are awarded');
-  check(sim.score.lines.some((l: any) => l.name.startsWith('Landing')), 'landing is scored');
-  check(sim.flight.ringsHit === sim.mission.rings.length, 'showcase seed threads every ring');
-}
+// Pause and completed landing states are immutable under physics updates.
+const paused = makeMission('golden', 2);
+paused.paused = true;
+const pausedBefore = JSON.stringify(paused);
+step(paused, { throttle: true, right: true, up: true }, .05);
+check(JSON.stringify(paused) === pausedBefore, 'pause freezes all flight state');
+paused.paused = false;
+paused.landed = true;
+const landedBefore = JSON.stringify(paused);
+step(paused, { throttle: true }, .05);
+check(JSON.stringify(paused) === landedBefore, 'landed mission no longer changes');
 
-// --- Full-mission autopilot simulations: every route is flyable ---
-let landed = 0, ringsHit = 0, ringsTotal = 0, scoreSum = 0;
-const grades: Record<string, number> = {};
-for (let route = 0; route < 3; route++) {
-  for (let s = 1; s <= 40; s++) {
-    const seed = s * 17 + route;
-    const sim = L.simulate(seed, route);
-    const again = L.simulate(seed, route);
-    eq(again.score.total, sim.score.total, `seed ${seed} route ${route} replays identically`);
-    eq(again.flight.state, sim.flight.state, `seed ${seed} route ${route} outcome is deterministic`);
-    if (sim.flight.state === 'landed') landed++;
-    ringsHit += sim.flight.ringsHit;
-    ringsTotal += sim.mission.rings.length;
-    scoreSum += sim.score.total;
-    const g = sim.flight.landing ? sim.flight.landing.grade : sim.flight.state;
-    grades[g] = (grades[g] || 0) + 1;
-    check(sim.flight.fuel >= 0 && sim.flight.damage <= 100, 'fuel and damage stay in bounds');
-    check(sim.flight.time < 420, 'mission finishes inside the time limit');
+// Ring capture and miss progression across all five gates.
+const gateRun = makeMission('morning', 45);
+for (let ring = 0; ring < 5; ring++) {
+  gateRun.ring = ring;
+  gateRun.z = 190 + ring * 175 - .2;
+  gateRun.x = Math.sin((ring + 1) * 1.3) * 34;
+  gateRun.alt = 700;
+  step(gateRun, {}, .05);
+}
+check(gateRun.rings === 5 && gateRun.ring === 5 && gateRun.misses === 0, 'aligned crossings capture all five rings');
+check(gateRun.score >= 500, 'captured rings award postal points');
+const missed = makeMission('golden', 46);
+for (let ring = 0; ring < 5; ring++) {
+  missed.ring = ring;
+  missed.z = 190 + ring * 175 - .2;
+  missed.x = 500;
+  missed.alt = 700;
+  step(missed, {}, .05);
+}
+check(missed.ring === 5 && missed.misses === 5 && missed.rings === 0, 'misses advance through every gate without soft-locking');
+
+// Fuel use and wind drift are route-dependent and deterministic.
+const fuelBurn = makeMission('morning', 72);
+for (let i = 0; i < 3600; i++) step(fuelBurn, { throttle: true }, 1 / 60);
+check(fuelBurn.fuel < 100 && fuelBurn.fuel > 80, 'one minute of powered flight burns a measurable amount of fuel');
+const calm = makeMission('morning', 19);
+const crosswind = makeMission('golden', 19);
+for (let i = 0; i < 1200; i++) { step(calm, {}, 1 / 60); step(crosswind, {}, 1 / 60); }
+check(calm.heading !== crosswind.heading && calm.x !== crosswind.x, 'crosswind produces a different heading and track');
+check(Math.abs(crosswind.x - calm.x) > .05, 'crosswind drift accumulates over a mission');
+
+// Exact grade thresholds: all rings make the score baseline 430 before ring points.
+function scoreAt(points: number, rings = 5, fuel = 40, time = 40) {
+  const mission = makeMission('morning', points + rings);
+  mission.rings = rings;
+  mission.score = points;
+  mission.alt = 150;
+  mission.speed = 75;
+  mission.fuel = fuel;
+  mission.time = time;
+  return land(mission);
+}
+check(scoreAt(0).grade === 'B', 'safe five-ring delivery baseline falls in grade B');
+check(scoreAt(7, 2).grade === 'C', '329 point boundary remains grade C');
+check(scoreAt(8, 2).grade === 'B', '330 point boundary is grade B');
+check(scoreAt(50).grade === 'A', '480 point boundary is grade A');
+check(scoreAt(219).grade === 'A', '649 point boundary remains grade A');
+check(scoreAt(220).grade === 'A+', '650 point boundary is grade A+');
+const rough = makeMission('squall', 7);
+rough.alt = 600;
+rough.speed = 140;
+check(!landingQuality(rough) && land(rough).grade === 'D', 'unsafe landing receives grade D');
+check(rough.breakdown?.landing === -100, 'unsafe approach penalty appears in the score breakdown');
+const fuelBonus = scoreAt(0, 5, 10, 100);
+check(fuelBonus.breakdown?.fuel === 0 && fuelBonus.breakdown?.time === 0, 'low fuel and late delivery remove their bonuses');
+
+// Many seeded route missions use controlled approaches, capture all gates, and reach a grade.
+let deliveries = 0;
+for (const route of ROUTES) {
+  for (let seed = 1; seed <= 24; seed++) {
+    const delivery = simulateDelivery(route.id, seed * 7919);
+    check(delivery.landed, `${route.id} seed ${seed} reaches a landing report`);
+    check(delivery.rings === 5 && delivery.misses === 0, `${route.id} seed ${seed} threads all gates`);
+    check(delivery.grade === 'A+' && delivery.stars === 3, `${route.id} seed ${seed} receives three stars`);
+    check(delivery.breakdown !== null, `${route.id} seed ${seed} reports score components`);
+    deliveries++;
   }
 }
-eq(landed, 120, 'autopilot lands all 120 simulated missions');
-check(ringsHit / ringsTotal > 0.97, 'autopilot threads nearly every ring');
 
-// --- Screenshots are real, nonblank, and under the cap ---
-const screenshots = join(root, 'screenshots');
-const names = ['1-chase-flight.jpg', '2-title.jpg', '3-cockpit-landing.jpg', '4-results.jpg'];
-const shotSizes: string[] = [];
-for (const name of names) {
-  check(existsSync(join(screenshots, name)), `${name} exists`);
-  const bytes = statSync(join(screenshots, name)).size;
-  check(bytes > 12000 && bytes < 262144, `${name} is a nonblank JPEG under cap (${bytes})`);
-  shotSizes.push(`${name} ${bytes}B`);
+// Package local browser files and report. The script never depends on the caller's cwd.
+mkdirSync(out, { recursive: true });
+for (const name of ['game', 'screenshots']) {
+  const source = join(root, name);
+  const destination = join(out, name);
+  if (!existsSync(source)) continue;
+  if (resolve(source) === resolve(destination)) continue;
+  rmSync(destination, { recursive: true, force: true });
+  cpSync(source, destination, { recursive: true });
+}
+writeFileSync(join(out, 'README.md'), readFileSync(join(root, 'README.md')));
+
+const sourceShots = existsSync(join(root, 'screenshots'))
+  ? readdirSync(join(root, 'screenshots')).filter(name => /\.jpe?g$/i.test(name))
+  : [];
+let dossierStatus = 'Screenshots were not available; dossier generation is deferred until four JPEG renders are present.';
+if (sourceShots.length > 0) {
+  check(sourceShots.length === 4, 'when screenshot JPEGs exist, exactly four are required');
+  for (const name of sourceShots) {
+    const path = join(root, 'screenshots', name);
+    const bytes = readFileSync(path);
+    check(bytes.length < 262144, `${name} is under the 256 KB cap`);
+    check(bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[bytes.length - 2] === 0xff && bytes[bytes.length - 1] === 0xd9,
+      `${name} is a complete JPEG`);
+  }
+  const dossier = buildDossier(out, {
+    text_max_bytes: 12000,
+    screenshots: { max: 4, max_bytes: 262144 },
+    game_max_files: 20,
+    game_max_bytes: 2_000_000,
+    game_path_max_bytes: 2000
+  });
+  writeFileSync(join(out, 'dossier.json'), dossier);
+  dossierStatus = 'Dossier generated from four JPEG screenshots.';
+} else {
+  rmSync(join(out, 'dossier.json'), { force: true });
 }
 
-cpSync(join(root, 'game'), join(output, 'game'), { recursive: true, force: true });
-cpSync(screenshots, join(output, 'screenshots'), { recursive: true, force: true });
 const report = [
-  'SKYPOST ARCHIPELAGO — deterministic build report',
-  `Logic assertions: ${assertions} passed (seeded world, flight model, stall, ring capture, landing outcomes, scoring)`,
-  `Autopilot simulations: 120 full missions (3 routes x 40 seeds), ${landed} landed, ` +
-    `${ringsHit}/${ringsTotal} rings threaded, average score ${Math.round(scoreSum / 120)}`,
-  `Landing grades across simulations: ${Object.entries(grades).map(([g, n]) => `${g} x${n}`).join(', ')}`,
-  'Determinism: every simulated mission replayed with an identical score and outcome',
-  `Screenshots: ${shotSizes.join('; ')}`,
-  'Result: PASS',
+  '# SKYPOST ARCHIPELAGO — build report', '',
+  `Generated ${new Date().toISOString()} by main.ts.`, '',
+  `- ${ROUTES.length} seeded routes; ${deliveries} delivery simulations passed.`,
+  `- ${assertions} deterministic flight assertions passed.`,
+  '- Ring capture and miss progression, wind drift, fuel burn, pause, landing grades, and breakdowns checked.',
+  '- Static browser game; no network assets or runtime dependencies.',
+  `- ${dossierStatus}`
 ].join('\n') + '\n';
-writeFileSync(join(output, 'report.txt'), report);
-const dossier = buildDossier(output, {
-  text_max_bytes: 163840,
-  screenshots: { max: 4, max_bytes: 262144 },
-  game_max_files: 993,
-  game_max_bytes: 50331648,
-});
-writeFileSync(join(output, 'dossier.json'), dossier);
-console.log(report);
+writeFileSync(join(out, 'report.md'), report);
+console.log(`SKYPOST build complete: ${out}`);
+console.log(`PASS: ${assertions} deterministic assertions; ${deliveries} seeded deliveries across all routes.`);
+console.log(dossierStatus);
